@@ -17,15 +17,18 @@ mcp = FastMCP("novel-hanja")
 # =========================================
 
 DICT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hanja_dict.json")
+NOVEL_ROOT = os.getenv("NOVEL_ROOT", "/root/novel")
 
 _hanja_dict = {}
 _reading_index = {}  # 한글 음 → [한자 목록]
-
 
 def _load_dict():
     global _hanja_dict, _reading_index
     if _hanja_dict:
         return
+
+    if not os.path.isfile(DICT_PATH):
+        raise FileNotFoundError(f"한자 사전 파일이 없습니다: {DICT_PATH}")
 
     with open(DICT_PATH, "r", encoding="utf-8") as f:
         _hanja_dict = json.load(f)
@@ -154,14 +157,16 @@ def hanja_search(reading: str, meaning_hint: str = "") -> str:
         })
 
     # 힌트가 있으면 관련도 순으로 정렬
+    meaning_hint = meaning_hint.strip() if meaning_hint else ""
     if meaning_hint:
-        hint = meaning_hint.strip()
+        hint = meaning_hint
+        hint_lower = hint.lower()
 
         def score(e):
             s = 0
             if hint in e["hun"]:
                 s += 100
-            if hint in e["en"]:
+            if hint_lower in e["en"].lower():
                 s += 50
             # 훈이 있는 것 우선
             if e["hun"]:
@@ -186,8 +191,7 @@ def hanja_search(reading: str, meaning_hint: str = "") -> str:
         # 힌트 매칭 표시
         marker = ""
         if meaning_hint and not recommended:
-            hint = meaning_hint.strip()
-            if hint in hun or hint in en:
+            if meaning_hint in hun or meaning_hint.lower() in en.lower():
                 marker = " ⭐ 추천"
                 recommended = True
 
@@ -270,7 +274,7 @@ def hanja_meaning(keyword: str) -> str:
 
 @mcp.tool()
 def hanja_verify(text: str, novel_id: str = "") -> str:
-    """한자어의 유효성을 검증합니다. 각 글자 존재 여부, 상용 한자 여부를 확인하고, 소설 내 기존 한자어와 중복도 체크합니다.
+    """한자어의 유효성을 검증합니다. 각 글자의 사전 존재 여부를 확인하고, 소설 내 기존 한자어와 중복도 체크합니다.
 
     Args:
         text: 검증할 한자어. 예: "靑雲劍派", "天魔神功"
@@ -286,13 +290,14 @@ def hanja_verify(text: str, novel_id: str = "") -> str:
     # 1. 각 글자 존재 여부 + 읽기 조합
     all_valid = True
     readings = []
-    warnings = []
+    cjk_count = 0
 
     for char in text:
         if not _is_cjk(char):
             readings.append(char)
             continue
 
+        cjk_count += 1
         entry = _hanja_dict.get(char)
         if entry:
             reading = entry.get("음", "?")
@@ -309,7 +314,10 @@ def hanja_verify(text: str, novel_id: str = "") -> str:
     lines.append("")
     lines.append(f"읽기: {''.join(readings)}")
 
-    if not all_valid:
+    if cjk_count == 0:
+        lines.append("")
+        lines.append("⚠️ 한자가 포함되어 있지 않습니다.")
+    elif not all_valid:
         lines.append("")
         lines.append("❌ 사전에 없는 글자가 있습니다. 오자이거나 존재하지 않는 한자일 수 있습니다.")
     else:
@@ -318,8 +326,11 @@ def hanja_verify(text: str, novel_id: str = "") -> str:
 
     # 2. 소설 내 중복 체크
     if novel_id:
-        novel_dir = f"/root/novel/{novel_id}"
-        if os.path.isdir(novel_dir):
+        novel_dir = os.path.realpath(os.path.join(NOVEL_ROOT, novel_id))
+        if not novel_dir.startswith(os.path.realpath(NOVEL_ROOT)):
+            lines.append("")
+            lines.append("⚠️ 잘못된 novel_id입니다.")
+        elif os.path.isdir(novel_dir):
             existing_hanja = _find_existing_hanja(novel_dir)
             if existing_hanja:
                 # 첫 글자 중복 체크
@@ -361,8 +372,7 @@ def _find_existing_hanja(novel_dir: str) -> list:
                 filename = os.path.basename(filepath)
 
                 # CJK 문자열 추출 (2글자 이상 연속)
-                cjk_pattern = re.compile(r'[\u4e00-\u9fff]{2,}')
-                for match in cjk_pattern.finditer(content):
+                for match in re.finditer(r'[\u4e00-\u9fff\u3400-\u4dbf]{2,}', content):
                     word = match.group()
                     results.append((word, filename))
             except Exception:
